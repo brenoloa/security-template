@@ -1,0 +1,176 @@
+### Security Template Resolver - manual HTTP walkthrough (IntelliJ HTTP Client)
+#
+# Prerequisites:
+#   ./gradlew bootRun
+#
+# The app boots with an H2 in-memory DB seeded (src/main/resources/data.sql) with:
+#   Cliente id=1 "Cliente Demo A"
+#   Cliente id=2 "Cliente Demo B"
+#
+# Run the requests top to bottom with the ▷ gutter icon - later requests reuse
+# tokens/ids captured by the response handler scripts of earlier ones.
+
+@baseUrl = http://localhost:8080
+
+
+### 1. Register ADMIN for Cliente 1 -> 201
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "login": "admin1",
+  "senha": "senha123",
+  "role": "ADMIN",
+  "clienteId": 1
+}
+
+### 2. Register WRITER for Cliente 2 (different cliente, used for the IDOR check below) -> 201
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "login": "writer2",
+  "senha": "senha123",
+  "role": "WRITER",
+  "clienteId": 2
+}
+
+### 3. Register GUEST for Cliente 1 (same cliente as admin1, GUEST cannot create resources) -> 201
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "login": "guest1",
+  "senha": "senha123",
+  "role": "GUEST",
+  "clienteId": 1
+}
+
+### 4. Register with a login that already exists -> 409 Conflict
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "login": "admin1",
+  "senha": "outrasenha",
+  "role": "GUEST",
+  "clienteId": 1
+}
+
+### 5. Register against a cliente that doesn't exist -> 404 Not Found
+POST {{baseUrl}}/auth/register
+Content-Type: application/json
+
+{
+  "login": "semcliente",
+  "senha": "senha123",
+  "role": "GUEST",
+  "clienteId": 999
+}
+
+
+### 6. Login as admin1 -> 200, captures the decoded-on-the-server-side JWT
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "login": "admin1",
+  "senha": "senha123"
+}
+
+> {%
+    client.global.set("adminToken", response.body.token);
+%}
+
+### 7. Login as writer2 -> 200
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "login": "writer2",
+  "senha": "senha123"
+}
+
+> {%
+    client.global.set("writerToken", response.body.token);
+%}
+
+### 8. Login as guest1 -> 200
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "login": "guest1",
+  "senha": "senha123"
+}
+
+> {%
+    client.global.set("guestToken", response.body.token);
+%}
+
+### 9. Login with the wrong password -> 401 Unauthorized
+POST {{baseUrl}}/auth/login
+Content-Type: application/json
+
+{
+  "login": "admin1",
+  "senha": "senhaErrada"
+}
+
+
+### 10. Status: token decoded back into the Usuario entity (UsuarioAutenticadoArgumentResolver) -> 200
+GET {{baseUrl}}/auth/status
+Authorization: Bearer {{adminToken}}
+
+### 11. Status without a token -> 401
+GET {{baseUrl}}/auth/status
+
+### 12. Status with a garbage token -> 401
+GET {{baseUrl}}/auth/status
+Authorization: Bearer isto-nao-e-um-jwt
+
+
+### 13. Create a RecursoTeste as admin1 (ADMIN role, allowed by @RequiresRole) -> 201
+POST {{baseUrl}}/recursos
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "nome": "Documento confidencial do Cliente 1"
+}
+
+> {%
+    client.global.set("recursoId", response.body.id);
+%}
+
+### 14. Create a RecursoTeste as guest1 (GUEST role, blocked by @RequiresRole) -> 403
+POST {{baseUrl}}/recursos
+Authorization: Bearer {{guestToken}}
+Content-Type: application/json
+
+{
+  "nome": "Nao deveria ser criado"
+}
+
+### 15. Fetch the resource as guest1 (same Cliente as the resource) -> 200
+GET {{baseUrl}}/recursos/{{recursoId}}
+Authorization: Bearer {{guestToken}}
+
+### 16. Fetch the resource as writer2 (Cliente 2 trying to read a Cliente 1 resource) -> 403, IDOR check
+#     This 403 is produced automatically by ClienteOwnerArgumentResolver / @ClienteOwnerCheck,
+#     purely from the {id} path variable - the controller method body never runs.
+GET {{baseUrl}}/recursos/{{recursoId}}
+Authorization: Bearer {{writerToken}}
+
+### 17. Fetch a resource id that doesn't exist -> 404
+GET {{baseUrl}}/recursos/999999
+Authorization: Bearer {{adminToken}}
+
+### 18. Fetch a resource without a token -> 401
+GET {{baseUrl}}/recursos/{{recursoId}}
+
+
+### 19. H2 console (permitAll) - open in a browser, not here: {{baseUrl}}/h2-console
+#     JDBC URL: jdbc:h2:mem:securitytemplateresolver
+#     User: sa / Password: (empty)
+GET {{baseUrl}}/h2-console/login.jsp
